@@ -176,6 +176,46 @@ function answerCb(env, cbId, text, alert) {
   return api(env, "answerCallbackQuery", p);
 }
 
+// ═══════════════ الإعدادات والمشرفين (KV) ═══════════════
+async function getCfg(env) {
+  const c = cache();
+  if (!c.cfg) c.cfg = JSON.parse(await env.CAT.get("cfg")) || {};
+  return c.cfg;
+}
+async function saveCfg(env, cfg) {
+  await env.CAT.put("cfg", JSON.stringify(cfg));
+  cache().cfg = cfg;
+}
+async function getAdmins(env) {
+  const c = cache();
+  if (!c.admins) c.admins = JSON.parse(await env.CAT.get("admins")) || [];
+  return c.admins;
+}
+async function saveAdmins(env, admins) {
+  await env.CAT.put("admins", JSON.stringify(admins));
+  cache().admins = admins;
+}
+function label(cfg, key, def) {
+  return (cfg.labels && cfg.labels[key]) || def;
+}
+// تسجيل مستخدمي البوت
+function trackUser(env, user) {
+  if (!user || !user.id) return Promise.resolve();
+  const id = String(user.id);
+  const now = new Date().toISOString();
+  return env.CAT.get("user:" + id).then((v) => {
+    const prev = v ? JSON.parse(v) : null;
+    if (prev && prev.last && Date.now() - Date.parse(prev.last) < 3600e3) return;
+    return env.CAT.put("user:" + id, JSON.stringify({
+      name: [user.first_name, user.last_name].filter(Boolean).join(" "),
+      username: user.username || null,
+      first: (prev && prev.first) || now,
+      last: now,
+      count: ((prev && prev.count) || 0) + 1,
+    }));
+  }).catch(() => {});
+}
+
 // ═══════════════ أزرار ═══════════════
 const btn = (text, data) => ({ text, callback_data: data });
 const urlBtn = (text, url) => ({ text, url });
@@ -191,9 +231,10 @@ function shareUrl(item) {
 // ═══════════════ الواجهات ═══════════════
 async function homeView(env, userId) {
   const st = await stats(env);
+  const cfg = await getCfg(env);
+  const welcome = cfg.welcome || "🎬 <b>أرابيك تونز</b>\n<i>بوت مشاهدة موقع arabic-toons.com</i>";
   const text =
-    "🎬 <b>أرابيك تونز</b>\n" +
-    "<i>بوت مشاهدة موقع arabic-toons.com</i>\n\n" +
+    welcome + "\n\n" +
     "📊 <b>المكتبة:</b>\n" +
     `🎬 ${st.movies} فيلم\n` +
     `📺 ${st.series} مسلسل (${fmt(st.episodes)} حلقة)\n` +
@@ -202,19 +243,24 @@ async function homeView(env, userId) {
     `📡 ${st.live} قنوات بث مباشر\n\n` +
     "اختار قسم من تحت 👇 أو ابعت أي كلمة للبحث.";
   const rows = [
-    [btn("🎬 أفلام", "L:m:n:0"), btn("📺 مسلسلات", "L:t:n:0")],
-    [btn("📚 مكتبة الطفل", "L:b:n:0"), btn("🖼 خلفيات", "L:w:n:0")],
-    [btn("📡 البث المباشر", "L:l:n:0"), btn("🔍 بحث", "S")],
-    [btn("ℹ️ عن البوت", "A")],
+    [btn(label(cfg, "m", "🎬 أفلام"), "L:m:n:0"), btn(label(cfg, "t", "📺 مسلسلات"), "L:t:n:0")],
+    [btn(label(cfg, "b", "📚 مكتبة الطفل"), "L:b:n:0"), btn(label(cfg, "w", "🖼 خلفيات"), "L:w:n:0")],
+    [btn(label(cfg, "l", "📡 البث المباشر"), "L:l:n:0"), btn(label(cfg, "s", "🔍 بحث"), "S")],
+    [btn(label(cfg, "a", "ℹ️ عن البوت"), "A")],
   ];
-  if (env.OWNER_ID && String(userId) === String(env.OWNER_ID)) {
+  if (await canManage(env, userId)) {
     rows.push([btn("📊 إحصائيات", "ST"), btn("🔄 تحديث الكتالوج", "RF")]);
+    const adminRow = [btn("👥 المستخدمين", "US:0"), btn("✏️ تعديل البوت", "ED")];
+    if (String(userId) === String(env.OWNER_ID)) adminRow.push(btn("🛡 المشرفين", "AD"));
+    rows.push(adminRow);
   }
   return [text, kbd(rows)];
 }
 
 async function listView(env, sec, sort, page) {
-  const [, , title] = SECTION_BY_KEY[sec];
+  const cfg = await getCfg(env);
+  const [, , defTitle] = SECTION_BY_KEY[sec];
+  const title = label(cfg, sec, defTitle);
   const items = await listing(env, sec, sort);
   const total = items.length;
   if (total === 0) {
@@ -573,11 +619,110 @@ async function showItem(env, chatId, viewArgs) {
   await sendMessage(env, chatId, text, keyboard);
 }
 
-// ═══════════════ المعالجات ═══════════════
 function isOwner(env, user) {
   return !!(env.OWNER_ID && user && String(user.id) === String(env.OWNER_ID));
 }
+async function canManage(env, userOrId) {
+  const id = String((userOrId && userOrId.id) || userOrId || "");
+  if (!id || id === "undefined") return false;
+  if (env.OWNER_ID && id === String(env.OWNER_ID)) return true;
+  const admins = await getAdmins(env);
+  return admins.includes(id);
+}
 
+// ═══════════════ شاشات الإدارة ═══════════════
+async function usersView(env, page) {
+  // عدد المستخدمين من مفاتيح user:*
+  const ids = [];
+  let cursor;
+  do {
+    const r = await env.CAT.list({ prefix: "user:", limit: 1000, cursor });
+    for (const k of r.keys || []) ids.push(k.name.slice(5));
+    cursor = r.list_complete ? null : r.cursor;
+  } while (cursor);
+  const total = ids.length;
+  const per = 10;
+  const pages = Math.max(1, Math.ceil(total / per));
+  page = Math.max(0, Math.min(page, pages - 1));
+  const lines = [`👥 <b>مستخدمو البوت:</b> ${total}`, ""];
+  for (const id of ids.slice(page * per, (page + 1) * per)) {
+    try {
+      const u = JSON.parse(await env.CAT.get("user:" + id));
+      const name = esc(u.name || "—");
+      const un = u.username ? ` @${esc(u.username)}` : "";
+      lines.push(`• <b>${name}</b>${un}\n  <code>${id}</code> — آخر ظهور: ${(u.last || "").slice(0, 10)}`);
+    } catch (e) { lines.push(`• <code>${id}</code>`); }
+  }
+  if (!total) lines.push("مفيش مستخدمين متسجلين لسه.");
+  const rows = [];
+  const nav = [];
+  if (pages > 1) nav.push(btn("⬅️", `US:${page - 1}`));
+  nav.push(btn("🏠 الرئيسية", "H"));
+  if (pages > 1) nav.push(btn("➡️", `US:${page + 1}`));
+  rows.push(nav);
+  return [lines.join("\n"), kbd(rows)];
+}
+
+async function adminsView(env) {
+  const admins = await getAdmins(env);
+  const lines = ["🛡 <b>المشرفين</b>\n"];
+  if (!admins.length) lines.push("مفيش مشرفين. المالك بس اللي يقدر يدير كل حاجة.");
+  else lines.push("المشرف يقدر يستخدم الإحصائيات والتحديث والتعديل.\n");
+  const rows = [];
+  for (const id of admins) {
+    let name = "";
+    try { name = (JSON.parse(await env.CAT.get("user:" + id)) || {}).name || ""; } catch (e) {}
+    lines.push(`• ${esc(name || "مشرف")} — <code>${id}</code>`);
+    rows.push([btn(`🗑 حذف ${name || id}`.slice(0, 40), `AD:del:${id}`)]);
+  }
+  rows.push([btn("➕ إضافة مشرف", "AD:add")]);
+  rows.push([btn("🏠 الرئيسية", "H")]);
+  return [lines.join("\n"), kbd(rows)];
+}
+
+const EDITABLE = [
+  ["welcome", "📝 نص الترحيب"],
+  ["label:m", "زرار الأفلام"],
+  ["label:t", "زرار المسلسلات"],
+  ["label:b", "زرار مكتبة الطفل"],
+  ["label:w", "زرار الخلفيات"],
+  ["label:l", "زرار البث المباشر"],
+  ["label:s", "زرار البحث"],
+  ["label:a", "زرار عن البوت"],
+];
+function fieldName(field) {
+  const f = EDITABLE.find(([k]) => k === field);
+  return f ? f[1] : field;
+}
+async function editView(env) {
+  const cfg = await getCfg(env);
+  const lines = ["✏️ <b>تعديل البوت</b>\nاختار اللي عايز تغيره وبعدين ابعت النص الجديد:"];
+  const rows = [];
+  for (const [key, name] of EDITABLE) {
+    let cur;
+    if (key === "welcome") cur = cfg.welcome ? "مخصّص" : "افتراضي";
+    else {
+      const sec = key.split(":")[1];
+      cur = (cfg.labels && cfg.labels[sec]) || (SECTION_BY_KEY[sec] ? SECTION_BY_KEY[sec][2] : "🔍 بحث");
+      if (sec === "s") cur = (cfg.labels && cfg.labels.s) || "🔍 بحث";
+      if (sec === "a") cur = (cfg.labels && cfg.labels.a) || "ℹ️ عن البوت";
+    }
+    rows.push([btn(`${name}: ${clip(String(cur), 24)}`, `EDF:${key}`)]);
+  }
+  rows.push([btn("↩️ استرجاع الافتراضي", "EDF:reset")]);
+  rows.push([btn("🏠 الرئيسية", "H")]);
+  return [lines.join("\n"), kbd(rows)];
+}
+
+async function setPending(env, chatId, value) {
+  if (value === null) await env.CAT.delete("pend:" + chatId);
+  else await env.CAT.put("pend:" + chatId, value, { expirationTtl: 600 });
+}
+async function getPending(env, chatId) {
+  return await env.CAT.get("pend:" + chatId);
+}
+
+// ═══════════════ المعالجات ═══════════════
 async function onMessage(env, msg) {
   const chatId = msg.chat.id;
   const user = msg.from || {};
@@ -585,6 +730,20 @@ async function onMessage(env, msg) {
   if (!text) {
     await sendMessage(env, chatId, "ابعت كلمة للبحث 🔍 أو /start للقائمة.", kbd([homeRow()]));
     return;
+  }
+  // لو فيه تعديل مستني من المالك/مشرف، الرسالة دي هي القيمة الجديدة
+  const pending = await getPending(env, chatId);
+  if (pending && (await canManage(env, user))) {
+    if (text === "/cancel") {
+      await setPending(env, chatId, null);
+      await sendMessage(env, chatId, "اتلغى التعديل.", kbd([homeRow()]));
+      return;
+    }
+    if (!text.startsWith("/")) {
+      await applyPending(env, chatId, pending, text);
+      return;
+    }
+    await setPending(env, chatId, null);
   }
   if (text.startsWith("/")) {
     const cmd = text.split(/\s+/)[0].split("@")[0].toLowerCase();
@@ -606,16 +765,14 @@ async function onMessage(env, msg) {
         await sendMessage(env, chatId, "ابعت الكلمة اللي عايز تبحث عنها 👇");
       }
     } else if (cmd === "/stats") {
-      if (!isOwner(env, user)) {
-        await sendMessage(env, chatId, "الأمر ده للمالك بس 🔒");
+      if (!(await canManage(env, user))) {
+        await sendMessage(env, chatId, "الأمر ده للمالك والمشرفين بس 🔒");
         return;
       }
-      const st = await stats(env);
-      const meta = await getMeta(env);
       await sendMessage(env, chatId, await statsText(env), kbd([homeRow()]));
     } else if (cmd === "/refresh") {
-      if (!isOwner(env, user)) {
-        await sendMessage(env, chatId, "الأمر ده للمالك بس 🔒");
+      if (!(await canManage(env, user))) {
+        await sendMessage(env, chatId, "الأمر ده للمالك والمشرفين بس 🔒");
         return;
       }
       globalThis.__catInvalid = true;
@@ -639,18 +796,53 @@ async function onCallback(env, cb) {
     if (data === "H") {
       await showText(env, chatId, await homeView(env, (cb.from || {}).id), cb);
     } else if (data === "ST") {
-      if (!isOwner(env, cb.from)) {
-        await answerCb(env, cb.id, "الأمر ده للمالك بس 🔒", true);
+      if (!(await canManage(env, cb.from))) {
+        await answerCb(env, cb.id, "الأمر ده للمالك والمشرفين بس 🔒", true);
       } else {
         await showText(env, chatId, [await statsText(env), kbd([homeRow()])], cb);
       }
     } else if (data === "RF") {
-      if (!isOwner(env, cb.from)) {
-        await answerCb(env, cb.id, "الأمر ده للمالك بس 🔒", true);
+      if (!(await canManage(env, cb.from))) {
+        await answerCb(env, cb.id, "الأمر ده للمالك والمشرفين بس 🔒", true);
       } else {
         globalThis.__catInvalid = true;
         const st = await stats(env);
         await sendMessage(env, chatId, "✅ اتحدّث الكتالوج: " + JSON.stringify(st));
+      }
+    } else if (data.startsWith("US:")) {
+      if (!(await canManage(env, cb.from))) {
+        await answerCb(env, cb.id, "للمالك والمشرفين بس 🔒", true);
+      } else {
+        await showText(env, chatId, await usersView(env, parseInt(data.split(":")[1], 10)), cb);
+      }
+    } else if (data === "AD" || data.startsWith("AD:")) {
+      if (!isOwner(env, cb.from)) {
+        await answerCb(env, cb.id, "إدارة المشرفين للمالك بس 🔒", true);
+      } else if (data === "AD") {
+        await showText(env, chatId, await adminsView(env), cb);
+      } else if (data === "AD:add") {
+        await setPending(env, chatId, "admin_add");
+        await sendMessage(env, chatId, "ابعت Telegram ID بتاع المشرف الجديد (أرقام بس)، أو /cancel للإلغاء.");
+      } else if (data.startsWith("AD:del:")) {
+        const id = data.split(":")[2];
+        const admins = (await getAdmins(env)).filter((a) => a !== id);
+        await saveAdmins(env, admins);
+        await answerCb(env, cb.id, "اتحذف ✅");
+        await showText(env, chatId, await adminsView(env), cb);
+      }
+    } else if (data === "ED" || data.startsWith("EDF:")) {
+      if (!(await canManage(env, cb.from))) {
+        await answerCb(env, cb.id, "للمالك والمشرفين بس 🔒", true);
+      } else if (data === "ED") {
+        await showText(env, chatId, await editView(env), cb);
+      } else if (data === "EDF:reset") {
+        await saveCfg(env, {});
+        await answerCb(env, cb.id, "رجعنا للافتراضي ✅");
+        await showText(env, chatId, await editView(env), cb);
+      } else {
+        const field = data.slice(4);
+        await setPending(env, chatId, "edit:" + field);
+        await sendMessage(env, chatId, `✏️ ابعت النص الجديد لـ «${fieldName(field)}»، أو /cancel للإلغاء.`);
       }
     } else if (data === "A") {
       await showText(env, chatId, await aboutView(env), cb);
@@ -707,7 +899,39 @@ async function onCallback(env, cb) {
   await ack;
 }
 
+async function applyPending(env, chatId, pending, text) {
+  if (pending === "admin_add") {
+    if (!/^\d{5,15}$/.test(text)) {
+      await sendMessage(env, chatId, "ده مش ID صحيح. ابعت أرقام بس، أو /cancel للإلغاء.");
+      return;
+    }
+    const admins = await getAdmins(env);
+    if (!admins.includes(text)) admins.push(text);
+    await saveAdmins(env, admins);
+    await setPending(env, chatId, null);
+    await sendMessage(env, chatId, `✅ اتضاف المشرف <code>${text}</code>`, kbd([homeRow()]));
+    return;
+  }
+  if (pending.startsWith("edit:")) {
+    const field = pending.slice(5);
+    const cfg = await getCfg(env);
+    if (field === "welcome") {
+      cfg.welcome = text;
+    } else if (field.startsWith("label:")) {
+      cfg.labels = cfg.labels || {};
+      cfg.labels[field.split(":")[1]] = text;
+    }
+    await saveCfg(env, cfg);
+    await setPending(env, chatId, null);
+    await sendMessage(env, chatId, `✅ اتحفظ «${fieldName(field)}»`, kbd([homeRow()]));
+    return;
+  }
+  await setPending(env, chatId, null);
+}
+
 async function handleUpdate(env, update) {
+  const user = (update.message || update.callback_query || {}).from;
+  await trackUser(env, user);
   if (update.message) return onMessage(env, update.message);
   if (update.callback_query) return onCallback(env, update.callback_query);
 }
