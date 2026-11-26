@@ -189,7 +189,7 @@ function shareUrl(item) {
 }
 
 // ═══════════════ الواجهات ═══════════════
-async function homeView(env) {
+async function homeView(env, userId) {
   const st = await stats(env);
   const text =
     "🎬 <b>أرابيك تونز</b>\n" +
@@ -207,6 +207,9 @@ async function homeView(env) {
     [btn("📡 البث المباشر", "L:l:n:0"), btn("🔍 بحث", "S")],
     [btn("ℹ️ عن البوت", "A")],
   ];
+  if (env.OWNER_ID && String(userId) === String(env.OWNER_ID)) {
+    rows.push([btn("📊 إحصائيات", "ST"), btn("🔄 تحديث الكتالوج", "RF")]);
+  }
   return [text, kbd(rows)];
 }
 
@@ -437,6 +440,15 @@ async function aboutView(env) {
   return [text, kbd([[btn("🏠 الرئيسية", "H")]])];
 }
 
+async function statsText(env) {
+  const st = await stats(env);
+  const meta = await getMeta(env);
+  return "📊 <b>إحصائيات</b>\n\n" +
+    `🎬 ${st.movies} فيلم\n📺 ${st.series} مسلسل\n🎞 ${fmt(st.episodes)} حلقة\n` +
+    `📚 ${st.books} كتاب\n🖼 ${st.wallpapers} خلفية\n📡 ${st.live} قناة\n\n` +
+    `<i>آخر تحديث للكتالوج: ${meta.generated_at || "—"}</i>`;
+}
+
 // ═══════════════ البحث ═══════════════
 const GROUP_KEY = { movies: "m", series: "t", books: "b", wallpapers: "w" };
 
@@ -577,7 +589,7 @@ async function onMessage(env, msg) {
   if (text.startsWith("/")) {
     const cmd = text.split(/\s+/)[0].split("@")[0].toLowerCase();
     if (cmd === "/start" || cmd === "/menu" || cmd === "/help") {
-      const [t, k] = await homeView(env);
+      const [t, k] = await homeView(env, user.id);
       await sendMessage(env, chatId, t, k);
     } else if (cmd === "/about") {
       const [t, k] = await aboutView(env);
@@ -600,12 +612,7 @@ async function onMessage(env, msg) {
       }
       const st = await stats(env);
       const meta = await getMeta(env);
-      await sendMessage(env, chatId,
-        "📊 <b>إحصائيات</b>\n\n" +
-        `🎬 ${st.movies} فيلم\n📺 ${st.series} مسلسل\n🎞 ${fmt(st.episodes)} حلقة\n` +
-        `📚 ${st.books} كتاب\n🖼 ${st.wallpapers} خلفية\n📡 ${st.live} قناة\n\n` +
-        `<i>آخر تحديث للكتالوج: ${meta.generated_at || "—"}</i>`,
-        kbd([homeRow()]));
+      await sendMessage(env, chatId, await statsText(env), kbd([homeRow()]));
     } else if (cmd === "/refresh") {
       if (!isOwner(env, user)) {
         await sendMessage(env, chatId, "الأمر ده للمالك بس 🔒");
@@ -630,7 +637,21 @@ async function onCallback(env, cb) {
   const ack = answerCb(env, cb.id);
   try {
     if (data === "H") {
-      await showText(env, chatId, await homeView(env), cb);
+      await showText(env, chatId, await homeView(env, (cb.from || {}).id), cb);
+    } else if (data === "ST") {
+      if (!isOwner(env, cb.from)) {
+        await answerCb(env, cb.id, "الأمر ده للمالك بس 🔒", true);
+      } else {
+        await showText(env, chatId, [await statsText(env), kbd([homeRow()])], cb);
+      }
+    } else if (data === "RF") {
+      if (!isOwner(env, cb.from)) {
+        await answerCb(env, cb.id, "الأمر ده للمالك بس 🔒", true);
+      } else {
+        globalThis.__catInvalid = true;
+        const st = await stats(env);
+        await sendMessage(env, chatId, "✅ اتحدّث الكتالوج: " + JSON.stringify(st));
+      }
     } else if (data === "A") {
       await showText(env, chatId, await aboutView(env), cb);
     } else if (data === "S") {
