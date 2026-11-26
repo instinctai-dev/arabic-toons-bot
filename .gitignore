@@ -1,0 +1,11 @@
+# أسرار وإعدادات محلية
+.dev.vars
+wrangler.toml
+config.json
+.env
+*.secret
+
+# الكتالوج (بيتم رفعه لـ KV بسكريبت tools/upload_kv.py)
+data/catalog.json
+
+node_modules/

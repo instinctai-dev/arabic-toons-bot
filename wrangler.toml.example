@@ -1,0 +1,17 @@
+name = "arabic-toons-bot"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+
+# أنشئ namespace: wrangler kv namespace create arabic-toons-catalog
+# وحط الـ id هنا
+[[kv_namespaces]]
+binding = "CAT"
+id = "PUT_KV_NAMESPACE_ID_HERE"
+
+# اختياري: رقم تيليجرام بتاع المالك عشان أوامر /stats و/refresh
+# [vars]
+# OWNER_ID = "123456789"
+
+# الأسرار مش في الملف ده — بتتحط بـ:
+#   wrangler secret put BOT_TOKEN
+#   wrangler secret put WEBHOOK_SECRET
